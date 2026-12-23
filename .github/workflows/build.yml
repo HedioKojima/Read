@@ -96,7 +96,8 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo mkdir -pm755 /etc/apt/keyrings
-          sudo wget -qO /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
+          wget -qO /tmp/winehq.key https://dl.winehq.org/wine-builds/winehq.key
+          sudo gpg --dearmor --yes -o /etc/apt/keyrings/winehq-archive.key /tmp/winehq.key
           . /etc/os-release
           sudo wget -qNP /etc/apt/sources.list.d/ "https://dl.winehq.org/wine-builds/ubuntu/dists/${VERSION_CODENAME}/winehq-${VERSION_CODENAME}.sources"
           sudo apt-get update -qq
