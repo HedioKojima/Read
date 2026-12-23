@@ -1,0 +1,79 @@
+name: Build LeafRead (Windows x64)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Cross-compile with mingw-w64
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install mingw-w64 toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+
+      - name: Verify embedded Lua header
+        run: |
+          python3 tools/embed_assets.py
+          if ! git diff --quiet -- src/embedded_scripts.h; then
+            echo "::error file=src/embedded_scripts.h::src/embedded_scripts.h is out of date. Run 'python3 tools/embed_assets.py' and commit the result."
+            git diff -- src/embedded_scripts.h | head -40
+            exit 1
+          fi
+
+      - name: Build
+        run: make -j"$(nproc)"
+
+      - name: Check artifact
+        run: |
+          test -s dist/LeafRead.exe
+          size=$(stat -c%s dist/LeafRead.exe)
+          if [ "$size" -ge 31457280 ]; then
+            echo "::error::LeafRead.exe is ${size} bytes, exceeding the 30 MB limit"
+            exit 1
+          fi
+          sha=$(sha256sum dist/LeafRead.exe | cut -d' ' -f1)
+          echo "LeafRead.exe: ${size} bytes, SHA-256 ${sha}"
+          {
+            echo "### LeafRead Windows x64 build"
+            echo ""
+            echo "- Size: ${size} bytes"
+            echo "- SHA-256: \`${sha}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeafRead-windows-x64
+          path: dist/LeafRead.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/LeafRead.exe --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/LeafRead.exe \
+              --title "LeafRead ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
