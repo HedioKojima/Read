@@ -34,7 +34,7 @@ make -j4        # 生成 dist/LeafRead.exe
 
 修改 `scripts/defaults.lua` 后需先运行 `python3 tools/embed_assets.py` 更新 `src/embedded_scripts.h`，否则 GitHub Actions 的 “Verify embedded Lua header” 步骤会报错。
 
-GitHub Actions（`.github/workflows/build.yml`）会在 push / PR 时自动编译，并在 Actions 页面提供 `LeafRead-windows-x64` artifact 下载；推送 `v*` 标签时会自动创建 GitHub Release 并附上 `LeafRead.exe`。
+GitHub Actions（`.github/workflows/build.yml`）会在 push / PR 时自动编译，并在 Actions 页面提供 `LeafRead-windows-x64` artifact 下载；随后用 WineHQ 最新稳定版（`winehq-stable`）在 Xvfb 中启动样例 EPUB 做冒烟测试并上传界面截图 artifact `LeafRead-wine-smoke`。推送 `v*` 标签时会自动创建 GitHub Release 并附上 `LeafRead.exe`。
 
 ## 文档
 

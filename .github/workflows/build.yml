@@ -77,3 +77,97 @@ jobs:
               --title "LeafRead ${GITHUB_REF_NAME}" \
               --generate-notes
           fi
+
+  wine-test:
+    name: Wine smoke test (latest stable)
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: LeafRead-windows-x64
+          path: dist
+
+      - name: Install latest WineHQ stable
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo mkdir -pm755 /etc/apt/keyrings
+          sudo wget -qO /etc/apt/keyrings/winehq-archive.key https://dl.winehq.org/wine-builds/winehq.key
+          . /etc/os-release
+          sudo wget -qNP /etc/apt/sources.list.d/ "https://dl.winehq.org/wine-builds/ubuntu/dists/${VERSION_CODENAME}/winehq-${VERSION_CODENAME}.sources"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --install-recommends winehq-stable xvfb openbox xdotool imagemagick fonts-noto-cjk
+          wine --version
+
+      - name: Run smoke test under Xvfb
+        run: |
+          set -u
+          export WINEPREFIX="$RUNNER_TEMP/wineprefix"
+          export WINEDEBUG=-all
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1400x950x24 >/tmp/xvfb.log 2>&1 &
+          sleep 1
+          openbox >/tmp/openbox.log 2>&1 &
+          sleep 1
+
+          cp "samples/山海拾叶.epub" /tmp/smoke.epub
+          rm -rf /tmp/lrtest
+          wineboot -u >/tmp/wineboot.log 2>&1 || true
+          wineserver -w || true
+
+          wine dist/LeafRead.exe --data-dir 'Z:\tmp\lrtest' 'Z:\tmp\smoke.epub' >/tmp/app.log 2>&1 &
+          APP_PID=$!
+          FOUND=0
+          for i in $(seq 1 45); do
+            if xdotool search --onlyvisible --class 'leafread.exe' >/dev/null 2>&1 || \
+               xdotool search --onlyvisible --name '拾叶' >/dev/null 2>&1; then
+              FOUND=1
+              break
+            fi
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "LeafRead exited early"
+              cat /tmp/app.log || true
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$FOUND" -ne 1 ]; then
+            echo "::error::LeafRead window did not appear within 90 seconds"
+            cat /tmp/app.log || true
+            cat /tmp/lrtest/leafread.log 2>/dev/null || true
+            exit 1
+          fi
+
+          sleep 8
+          import -window root /tmp/leafread-wine.png
+          mean=$(convert /tmp/leafread-wine.png -colorspace gray -format '%[fx:mean]' info:)
+          echo "Screenshot mean brightness: $mean"
+          echo "--- leafread.log ---"
+          cat /tmp/lrtest/leafread.log 2>/dev/null || true
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "::error::LeafRead process died during smoke test"
+            cat /tmp/app.log || true
+            exit 1
+          fi
+          python3 - <<PY
+          mean = float("${mean}")
+          assert mean > 0.02, f"window looks blank (mean brightness {mean})"
+          print("Wine smoke test passed")
+          PY
+
+          xdotool search --onlyvisible --class 'leafread.exe' windowclose 2>/dev/null || true
+          sleep 2
+          wineserver -k 2>/dev/null || true
+
+      - name: Upload Wine screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeafRead-wine-smoke
+          path: /tmp/leafread-wine.png
+          if-no-files-found: ignore
+          retention-days: 14
