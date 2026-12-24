@@ -17,19 +17,19 @@ WinMain / 主消息循环 (main.c)
 
 - **无外部依赖**：仅链接 Windows 自带 DLL（`d2d1`, `dwrite`, `windowscodecs`, `ole32`, `comdlg32`, `shell32` 等），Lua 与 miniz 源码直接编入 exe。
 - **单进程单线程**：所有绘制、解析、Lua 执行都在 UI 线程；文件保存按 200ms 定时器去抖并仅在退出 / 空闲时落盘，不引入后台线程。
-- **不透明自绘窗口**：使用 `WS_OVERLAPPEDWINDOW`，客户区完全自绘；通过 `ID2D1DCRenderTarget` + 32bpp DIB `BitBlt` 输出（Wine 兼容性考虑，避免依赖 DXGI swapchain）。
+- **不透明自绘窗口**：使用无 `WS_CAPTION` 的 `WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` + `WS_EX_APPWINDOW`，客户区完全自绘；`WM_NCCALCSIZE` 返回 0 去掉系统非客户区，因此 Windows 11 不会再额外绘制一行原生标题栏按钮（此前保留 `WS_OVERLAPPEDWINDOW` 会在自绘按钮上方叠加系统的最小化 / 最大化 / 关闭按钮），缩放边框、最大化、拖动贴靠、DWM 圆角与阴影由 `WS_THICKFRAME` + `WM_NCHITTEST` / `WM_GETMINMAXINFO` 保留。绘制仍通过 `ID2D1DCRenderTarget` + 32bpp DIB `BitBlt` 输出（Wine 兼容性考虑，避免依赖 DXGI swapchain）。
 
 ## 2. 源码模块
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/main.c` | 入口、DPI 感知、窗口创建、WndProc、快捷键匹配（`Ctrl/Alt/F1–F24`）、全局 action 分发（`app_do_action`）、导入对话框、拖放、主题应用（记录旧 / 新调色板触发过渡）、窗口标题；15 ms `TIMER_ANIM` 仅在 `ui_anim_tick` 报告有活动动画时请求重绘 |
+| `src/main.c` | 入口、DPI 感知、无原生标题栏的窗口创建、WndProc、快捷键匹配（`Ctrl/Alt/F1–F24`）、全局 action 分发（`app_do_action`）、导入对话框、拖放、主题应用（记录旧 / 新调色板触发过渡）、窗口标题；15 ms `TIMER_ANIM` 仅在 `ui_anim_tick` 报告有活动动画时请求重绘；**空闲内存回收**：200 ms `TIMER_ID` 检查 `UiState.last_dirty_ms / last_paint_ms`，界面停顿约 0.52 s 且无拖动时调用 `K32EmptyWorkingSet`（回退 `psapi!EmptyWorkingSet`）+ `GetProcessHeaps` / `HeapCompact`，并记录 `last_trim_ms` 避免重复；`app_open_book` / `app_back_to_library` 末尾立即回收一次 |
 | `src/app.h` | 全局 `App` 结构体：Gfx、ReaderConfig、主题表、热键表、Lua 状态、数据目录、Book 数组、Reader、UiState、脏标记；调色板过渡状态（`pal_from/pal_target/pal_anim_start/pal_anim_active`） |
 | `src/config.c/.h` | `ReaderConfig` 默认值（含 `first_line_indent = 1`）、浅/深/跟随系统判断、高亮色板、`ThemeDef` / `Hotkey` 结构 |
 | `src/gfx.c/.h` | Direct2D / DirectWrite / WIC 初始化；文本布局缓存（`gfx_format`, `gfx_layout`）；带裁剪、省略号、换行的文字绘制；圆角矩形、描边、位图、线性渐变（`gfx_fill_vgradient`）与局部缩放变换（`gfx_set_transform`）；`font_line_metrics` 统一行距度量；`gfx_font_has_cjk`（`HasCharacter(中/文)`）与 `gfx_list_font_families`（枚举系统全部字体族，保存英文规范名 + 本地化显示名并按 CJK 优先排序）；`gfx_image_header_size`（WIC 仅读图片头尺寸，不解码像素） |
 | `src/icons.c/.h` | 全部矢量图标（路径线段绘制，不依赖图标字体）：返回、书签、搜索、设置、帮助、窗口按钮、笔记等 |
 | `src/util.c/.h` | 动态宽字符串缓冲 `WStrBuf`、UTF-8/UTF-16 与 GB18030 解码、宽路径文件读写、`path_*`、`log_msg`、FNV 哈希、时间与文本工具 |
-| `src/book.h`, `src/book.c` | `Book` / `Chapter` / `Para` / `BookImage` / `TocEntry` / `Annotation` / `Bookmark` 数据模型；标注/书签增删查；`book_parse_file` 格式分发；`book_fill_toc_from_chapters`；`book_title_from_path`；大文件后处理（`book_split_large_chapters`：超长段硬切、超大章分片与索引重映射；`book_update_metrics`：章节/全书权重缓存）；`BookImage` 不再常驻解码像素；内联图片（FB2 / 本地 HTML）保存编码字节，EPUB / CBZ 图片只保存 `zip_entry` 条目名与 WIC 探测的宽高并记录 LRU 帧号 `last_used`，`book_image_load_bytes` 显示时通过 `CreateFileMappingW` 只读映射图书文件、解压单个条目后立即解除映射，`book_add_image_zip` 注册条目引用；`Book.bitmap_bytes` 记录位图缓存；`book_resolve_href` 跨分片 / 容忍路径差异的锚点与目标解析 |
+| `src/book.h`, `src/book.c` | `Book` / `Chapter` / `Para` / `BookImage` / `TocEntry` / `Annotation` / `Bookmark` 数据模型（`Para.marker[6]`，`Para` 28 字节）；标注/书签增删查；`book_parse_file` 格式分发；解析 / 拆章后 `chapter_shrink_buffers` 收紧 `text` / `paras` / `runs` / `links` / `anchors` 倍增余量并收紧 `Book.chapters`；`book_fill_toc_from_chapters`；`book_title_from_path`；大文件后处理（`book_split_large_chapters`：超长段硬切、超大章分片与索引重映射；`book_update_metrics`：章节/全书权重缓存）；`BookImage` 不再常驻解码像素；内联图片（FB2 / 本地 HTML）保存编码字节，EPUB / CBZ 图片只保存 `zip_entry` 条目名与 WIC 探测的宽高并记录 LRU 帧号 `last_used`，`book_image_load_bytes` 显示时通过 `CreateFileMappingW` 只读映射图书文件、解压单个条目后立即解除映射，`book_add_image_zip` 注册条目引用；`Book.bitmap_bytes` 记录位图缓存；`book_resolve_href` 跨分片 / 容忍路径差异的锚点与目标解析 |
 | `src/epub.c` | EPUB 2/3：`META-INF/container.xml` → OPF → spine / manifest / NCX / Nav；XHTML 章节清洗与解析；内嵌图片抽取；封面查找（`cover-image`, `meta name="cover"`, guide cover） |
 | `src/html.c` | 宽松 HTML/XHTML 解析：块级标签映射为段落、标题、引用、列表、代码块、`pre`、`img`、`hr`；实体解码；`html_extract_metadata` 解析 `<title>` / author / description；用于单文件 HTML 与 EPUB 章节 |
 | `src/formats.c` | TXT（编码探测、标题/作者行启发式、章节标题识别、自动分节）、Markdown（块级与行内解析）、FB2（XML 元数据、base64 图片、章节与 epigraph）解析器 |
@@ -38,7 +38,7 @@ WinMain / 主消息循环 (main.c)
 | `src/layout.c/.h` | 段落到 `IDWriteTextLayout` 的样式映射与创建；`layout_para_prefix`（中文首行缩进前缀，按段落类型与字体缺失 CJK 情况处理）；字体缺少 CJK 时仅对 CJK 区段应用 `cjk_font` 回退的 `TextRange` 生成；行度量提取（缓冲区扩容重试）；列宽与每屏列数计算；`layout_chapter` 将段落按行切片放入列（分页）或单一无限列（滚动）；图片等比缩放计算 |
 | `src/reader.c/.h` | 阅读器状态机：`reader_open/close`、布局构建与签名（含 `first_line_indent` 与完整字体名 FNV 哈希）、翻页 / 滚动 / 章节跳转、TOC 同步、基于缓存权重的 O(1) 进度与页数估算、防抖全文搜索（`reader_search_schedule/flush/tick`）、选区与标注创建、书签、历史后退、文本命中、`reader_image_bitmap`（图片首次显示时按需解压 / 懒解码，16 MB 位图缓存预算；`reader_bitmap_evict` 按帧保护当前页位图并在每帧末尾回收上一页位图）、`reader_draw`（页面切换 140 ms 柔和淡入）、工具栏浮条定位；全部章节偏移 ↔ 布局偏移换算包含首行缩进前缀 |
 | `src/store.c/.h` | 数据目录解析与初始化（默认真便携 `<exe_dir>\data`，写入探测失败才回退 `%LOCALAPPDATA%\LeafRead`，`--data-dir` / `LEAFREAD_DATA_DIR` 优先）；`config.lua` / `library.lua` / `books/<id>.lua` 的读写（LoadScript Lua 沙箱 + 自定义序列化）；图书导入（拷贝副本、解析元数据、缓存封面）、移除；Lua VM 与 `leaf.*` API；事件派发 |
-| `src/ui.c/.h` | 所有界面绘制与交互：书架（网格/列表/继续阅读/搜索/排序/移除确认）、48 px 阅读器顶栏与侧栏四 Tab、设置模态（外观/排版，含“中文首行缩进”选项与滚动字体下拉）、笔记模态、帮助模态、toast、可拖动自绘滚动条（`ScrollGeom` 记录 8 个槽位几何，22 px 热区，支持点轨道跳转与 `SetCapture` 连续拖动；正文底部进度条同样支持拖动）、命中区域栈（滚动列表的行热区按视口裁剪，避免半截行遮挡表头 / 搜索框）、原生 EDIT 子窗口（搜索框与笔记框）；`ui_anim_tick` 驱动的轻动画状态（调色板过渡、模态缩放入场、侧栏滑入、Tab / 分段选择滑动 pill、hover 淡入、toast 上滑淡入淡出、视图切换全窗淡化）；正文链接悬停手形光标与点击跳转 |
+| `src/ui.c/.h` | 所有界面绘制与交互：书架（网格/列表/继续阅读/搜索/排序/移除确认；封面懒加载并由 `evict_covers_except` 释放滚出视口 / 被过滤掉的封面）、48 px 阅读器顶栏与侧栏四 Tab（顶栏放大镜为开关：搜索侧栏已打开且当前在搜索 Tab 时再次点击会关闭侧栏、释放搜索框焦点并取消按钮激活态）、设置模态（外观/排版，含“中文首行缩进”选项与滚动字体下拉）、笔记模态、帮助模态、toast、可拖动自绘滚动条（`ScrollGeom` 记录 8 个槽位几何，22 px 热区，支持点轨道跳转与 `SetCapture` 连续拖动；正文底部进度条同样支持拖动）、命中区域栈（滚动列表的行热区按视口裁剪，避免半截行遮挡表头 / 搜索框）、原生 EDIT 子窗口（搜索框与笔记框）；`ui_anim_tick` 驱动的轻动画状态（调色板过渡、模态缩放入场、侧栏滑入、Tab / 分段选择滑动 pill、hover 淡入、toast 上滑淡入淡出、视图切换全窗淡化）；`ui_render_now` 末尾记录 `last_paint_ms`；正文链接悬停手形光标与点击跳转 |
 | `src/embedded_scripts.h` | 由 `tools/embed_assets.py` 从 `scripts/defaults.lua` 生成的字节数组 |
 | `scripts/defaults.lua` | 11 套主题与 26 条默认快捷键绑定（内嵌） |
 | `res/app.rc/.ico/.manifest` | 图标、版本资源、Per-Monitor V2 DPI 感知与 Win10/11 兼容性声明 |
