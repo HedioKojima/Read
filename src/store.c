@@ -654,11 +654,8 @@ void store_load_library(App *a) {
                         if (lua_get_field_int(L, ti, "last_off", &iv)) b->last_off = (uint32_t)(iv < 0 ? 0 : iv);
                         if (lua_get_field_bool(L, ti, "is_comic", &bv)) b->is_comic = bv;
                         b->file_size = file_size_w(b->wpath);
-                        /* load saved cover if present */
-                        wchar_t *cov = xmalloc((wcslen(a->cover_dir) + 40) * sizeof(wchar_t));
-                        swprintf(cov, wcslen(a->cover_dir) + 40, L"%ls\\%hs.cov", a->cover_dir, b->id);
-                        if (gfx_load_cover_raw(cov, &b->cover)) b->cover_loaded = true;
-                        free(cov);
+                        /* Covers are loaded lazily by draw_cover() only for cards that are
+                           actually on screen, then evicted when scrolled away. */
                         if (a->nbooks >= a->cap_books) {
                             a->cap_books = a->cap_books ? a->cap_books * 2 : 16;
                             a->books = xrealloc(a->books, (size_t)a->cap_books * sizeof(Book *));

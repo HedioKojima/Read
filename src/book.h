@@ -57,7 +57,7 @@ typedef struct Para {
     uint8_t align;       /* 0 left, 1 center, 2 right */
     uint8_t list_level;
     uint8_t flags;
-    wchar_t marker[12];
+    wchar_t marker[6];   /* list bullet or "12." — 5 chars + NUL is plenty for a marker */
     int image_idx;       /* for PARA_IMAGE, -1 otherwise */
 } Para;
 

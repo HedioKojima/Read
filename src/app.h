@@ -49,6 +49,7 @@ typedef struct App {
 static inline void app_mark_dirty(App *a) {
     if (!a) return;
     a->ui.dirty = true;
+    a->ui.last_dirty_ms = now_ms();
     if (a->hwnd) InvalidateRect(a->hwnd, NULL, FALSE);
 }
 

@@ -8,7 +8,9 @@
 void parse_make_cover(Book *b, Gfx *gfx, const uint8_t *data, size_t len) {
     if (!b || b->cover_loaded || !data || len == 0) return;
     ImageBitmap img;
-    if (gfx_load_image_mem(gfx, data, len, 800, &img)) {
+    /* Shelf covers top out around 260 DIP (~390 px at 150% DPI); 420 keeps them sharp without
+       holding multi-megabyte 800 px bitmaps for every book. */
+    if (gfx_load_image_mem(gfx, data, len, 420, &img)) {
         gfx_image_free(&b->cover);
         b->cover = img;
         b->cover_loaded = true;

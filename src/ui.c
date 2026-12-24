@@ -395,6 +395,28 @@ static void draw_cover(App *a, Book *b, RectF r, float radius) {
     gfx_pop_round_clip(&a->gfx);
 }
 
+/* Release cover bitmaps for cards that scrolled out of view (or were filtered away).
+   draw_cover() reloads them from covers/<id>.cov the next time they become visible. */
+static void evict_covers_except(App *a, const int *order, int from, int to) {
+    if (!a) return;
+    for (int bi = 0; bi < a->nbooks; bi++) {
+        Book *b = a->books[bi];
+        if (!b) continue;
+        bool visible = false;
+        if (order) {
+            for (int p = from; p < to; p++) {
+                if (order[p] == bi) { visible = true; break; }
+            }
+        }
+        if (visible) continue;
+        if (b->cover.bitmap || b->cover.pixels) {
+            gfx_image_free(&b->cover);
+            b->cover_loaded = false;
+            b->cover_failed = false;
+        }
+    }
+}
+
 static void draw_format_badge(App *a, Book *b, float x, float y) {
     if (!b || !b->format) return;
     wchar_t fmtw[16];
@@ -974,6 +996,7 @@ static void draw_library(App *a, float W, float H) {
                 GFX_WEIGHT_NORMAL, a->pal.fg_muted, GFX_ALIGN_CENTER, GFX_VALIGN_MIDDLE, 0, 0);
         RectF cb = rect_make(pad + content_w * 0.5f - 60, view_y + 104, 120, 38);
         draw_pill_btn(a, cb, L"清除搜索", 0, HIT_LIB_CLEAR_SEARCH, 0, 1);
+        evict_covers_except(a, NULL, 0, 0);
         draw_win_controls(a, W);
         free(order);
         return;
@@ -1002,11 +1025,15 @@ static void draw_library(App *a, float W, float H) {
     if (u->lib_scroll < 0) u->lib_scroll = 0;
     float scroll = u->lib_scroll;
 
+    int vis_from = 0, vis_to = 0;
     gfx_push_clip(&a->gfx, rect_make(0, view_y, W, view_h));
     if (grid) {
         int r0 = (int)(scroll / row_h_grid);
         int r1 = (int)((scroll + view_h) / row_h_grid) + 1;
         if (r1 > (count + cols - 1) / cols) r1 = (count + cols - 1) / cols;
+        vis_from = r0 * cols;
+        vis_to = r1 * cols;
+        if (vis_to > count) vis_to = count;
         for (int r = r0; r < r1; r++) {
             for (int c = 0; c < cols; c++) {
                 int pos = r * cols + c;
@@ -1058,6 +1085,8 @@ static void draw_library(App *a, float W, float H) {
         int i0 = (int)(scroll / rh);
         int i1 = (int)((scroll + view_h) / rh) + 1;
         if (i1 > count) i1 = count;
+        vis_from = i0;
+        vis_to = i1;
         for (int i = i0; i < i1; i++) {
             int bi = order[i];
             Book *b = a->books[bi];
@@ -1108,6 +1137,7 @@ static void draw_library(App *a, float W, float H) {
         }
     }
     gfx_pop_clip(&a->gfx);
+    evict_covers_except(a, order, vis_from, vis_to);
     draw_scrollbar(a, 0, W - 9, view_y, view_h, u->lib_content_h, view_h, scroll);
     free(order);
 
@@ -1805,7 +1835,8 @@ static void draw_reader_view(App *a, float W, float H) {
 
     float rx = W - 138.0f - 8.0f - 156.0f;
     if (rx < 136.0f) rx = 136.0f;
-    draw_icon_btn(a, ICON_SEARCH, rect_make(rx, tby, 36, 36), HIT_READER_SEARCH_BTN, 0, false, true, true);
+    bool search_act = a->cfg.sidebar_visible && W > 900.0f && u->sidebar_tab == 1;
+    draw_icon_btn(a, ICON_SEARCH, rect_make(rx, tby, 36, 36), HIT_READER_SEARCH_BTN, 0, search_act, true, true);
     bool bm = book_is_bookmarked_at(b, r->chapter, r->off, 40);
     draw_icon_btn(a, bm ? ICON_BOOKMARK_FILL : ICON_BOOKMARK, rect_make(rx + 40, tby, 36, 36), HIT_BOOKMARK_BTN, 0,
                   bm, true, true);
@@ -2337,6 +2368,7 @@ void ui_render_now(App *a) {
     }
     ui_edit_sync(a);
     u->dirty = false;
+    u->last_paint_ms = now_ms();
 }
 
 /* ================= click handling ================= */
@@ -2690,15 +2722,24 @@ static void handle_hit(App *a, HitRegion *h, float x, float y, bool dbl) {
         case HIT_HISTORY_BACK:
             reader_history_back(a);
             break;
-        case HIT_READER_SEARCH_BTN:
-            if (!a->cfg.sidebar_visible) {
+        case HIT_READER_SEARCH_BTN: {
+            /* Toggle: a second click on the magnifier closes the search sidebar. */
+            float W = (a->scale > 0.1f) ? (float)a->px_w / a->scale : SW(a);
+            bool search_open = a->cfg.sidebar_visible && W > 900.0f && u->sidebar_tab == 1;
+            if (search_open) {
+                a->cfg.sidebar_visible = 0;
+                store_mark_config_dirty(a);
+                if (u->edit_focus == EDIT_READER_SEARCH || u->want_focus_edit == EDIT_READER_SEARCH)
+                    ui_release_focus(a);
+            } else {
                 a->cfg.sidebar_visible = 1;
                 store_mark_config_dirty(a);
+                u->sidebar_tab = 1;
+                u->want_focus_edit = EDIT_READER_SEARCH;
             }
-            u->sidebar_tab = 1;
-            u->want_focus_edit = EDIT_READER_SEARCH;
             app_mark_dirty(a);
             break;
+        }
         case HIT_BOOKMARK_BTN:
             reader_toggle_bookmark(a);
             break;

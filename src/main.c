@@ -20,6 +20,8 @@
 
 static App *g_app = NULL;
 
+static void trim_working_set_now(void);
+
 static App *app_of(HWND hwnd) {
     return (App *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 }
@@ -357,6 +359,7 @@ void app_open_book(App *a, Book *b) {
     store_mark_library_dirty(a);
     update_window_title(a);
     app_mark_dirty(a);
+    trim_working_set_now();   /* drop parse buffers/file mapping right away; timer re-trims after first paint */
 }
 
 void app_back_to_library(App *a) {
@@ -375,6 +378,7 @@ void app_back_to_library(App *a) {
     store_flush(a, false);
     update_window_title(a);
     app_mark_dirty(a);
+    trim_working_set_now();   /* release chapter text/layout caches immediately on leaving the reader */
 }
 
 /* ---------- import ---------- */
@@ -521,6 +525,43 @@ bool app_handle_chord_key(App *a, WPARAM vk) {
         }
     }
     return false;
+}
+
+/* ---------- idle memory trim ----------
+   Parsing a 20 MB EPUB leaves freed heap pages and cold chapter pages in the process
+   working set. Once the UI has been idle for ~0.5 s, release those pages back to the OS
+   (K32EmptyWorkingSet / EmptyWorkingSet) and compact the heaps. Only pages touched by
+   the next interaction fault back in, so page turns stay fast while idle footprint drops. */
+static void trim_working_set_now(void) {
+    typedef BOOL(WINAPI * EmptyWorkingSetFn)(HANDLE);
+    static EmptyWorkingSetFn ews = NULL;
+    static bool looked_up = false;
+    if (!looked_up) {
+        looked_up = true;
+        HMODULE k = GetModuleHandleW(L"kernel32.dll");
+        if (k) ews = (EmptyWorkingSetFn)(void *)GetProcAddress(k, "K32EmptyWorkingSet");
+        if (!ews) {
+            HMODULE p = GetModuleHandleW(L"psapi.dll");
+            if (!p) p = LoadLibraryW(L"psapi.dll");
+            if (p) ews = (EmptyWorkingSetFn)(void *)GetProcAddress(p, "EmptyWorkingSet");
+        }
+    }
+    if (ews) ews(GetCurrentProcess());
+    HANDLE heaps[32];
+    DWORD n = GetProcessHeaps(ARRAY_LEN(heaps), heaps);
+    if (n > ARRAY_LEN(heaps)) n = ARRAY_LEN(heaps);
+    for (DWORD i = 0; i < n; i++) HeapCompact(heaps[i], 0);
+}
+
+static void maybe_trim_working_set(App *a) {
+    UiState *u = &a->ui;
+    int64_t now = now_ms();
+    if (u->last_dirty_ms <= 0 || u->last_trim_ms >= u->last_dirty_ms) return;
+    if (now - u->last_dirty_ms < 520) return;
+    if (u->last_paint_ms > 0 && now - u->last_paint_ms < 260) return;
+    if (u->sb_drag_slot >= 0) return;
+    trim_working_set_now();
+    u->last_trim_ms = now;
 }
 
 /* ---------- main window procedure ---------- */
@@ -750,6 +791,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 store_flush(a, false);
                 if (a->ui.toast[0] && now_ms() >= a->ui.toast_until) app_mark_dirty(a);
                 if (a->ui.dirty && a->gfx.d2d) app_mark_dirty(a);
+                if (!a->ui.dirty) maybe_trim_working_set(a);
             }
             return 0;
         }
@@ -857,9 +899,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int showcmd) 
     if (ch > wh) ch = wh;
     int wx = wa.left + (ww - cw) / 2, wy = wa.top + (wh - ch) / 2;
 
-    HWND hwnd = CreateWindowExW(0, WNDCLASS_NAME, LEAFREAD_NAME,
-                                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
-                                wx, wy, cw, ch, NULL, NULL, inst, a);
+    /* No WS_CAPTION: the custom title bar owns min/max/close. Keeping the caption
+       makes Windows 11 draw a second native set of caption buttons over the client area. */
+    DWORD wstyle = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, WNDCLASS_NAME, LEAFREAD_NAME, wstyle, wx, wy, cw, ch, NULL, NULL,
+                                inst, a);
     if (!hwnd) {
         log_msg("failed to create main window");
         return 1;

@@ -83,6 +83,9 @@ typedef struct UiState {
     int cursor;              /* 0 arrow, 1 hand, 2 ibeam */
     bool dirty;
     int64_t hover_since_ms;  /* hover fade-in start */
+    int64_t last_dirty_ms;   /* last invalidate request (idle working-set trim) */
+    int64_t last_paint_ms;   /* last completed frame */
+    int64_t last_trim_ms;    /* last idle working-set trim */
 
     /* lightweight motion / polish (all time-based, 60 Hz timer while active) */
     int64_t modal_open_ms;

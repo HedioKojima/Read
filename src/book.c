@@ -986,6 +986,32 @@ static void book_split_large_chapters(Book *b) {
     log_msg("split: %d source chapter(s) into %d pieces (%d -> %d chapters)", split_src, pieces_total, oldn, out);
 }
 
+/* Trim growth slack left by the doubling builders so the retained book stays compact. */
+static void chapter_shrink_buffers(Chapter *c) {
+    if (!c) return;
+    if (c->text && c->text_cap > c->text_len + 1) {
+        wchar_t *nt = xrealloc(c->text, ((size_t)c->text_len + 1) * sizeof(wchar_t));
+        c->text = nt;
+        c->text_cap = c->text_len + 1;
+    }
+    if (c->paras && c->cap_paras > c->nparas) {
+        c->paras = xrealloc(c->paras, (size_t)c->nparas * sizeof(Para));
+        c->cap_paras = c->nparas;
+    }
+    if (c->runs && c->cap_runs > c->nruns) {
+        c->runs = xrealloc(c->runs, (size_t)c->nruns * sizeof(StyleRun));
+        c->cap_runs = c->nruns;
+    }
+    if (c->links && c->cap_links > c->nlinks) {
+        c->links = xrealloc(c->links, (size_t)c->nlinks * sizeof(LinkRef));
+        c->cap_links = c->nlinks;
+    }
+    if (c->anchors && c->cap_anchors > c->nanchors) {
+        c->anchors = xrealloc(c->anchors, (size_t)c->nanchors * sizeof(Anchor));
+        c->cap_anchors = c->nanchors;
+    }
+}
+
 /* ---------- images ---------- */
 int book_add_image_decoded(Book *b, const char *id, const uint8_t *data, size_t len, Gfx *gfx,
                            int max_dim) {
@@ -1165,6 +1191,11 @@ bool book_parse_file(Book *b, Gfx *gfx, wchar_t *err, int errcap) {
         b->file_size = file_size_w(b->wpath);
         int64_t tsplit0 = now_ms();
         book_split_large_chapters(b);
+        for (int i = 0; i < b->nchapters; i++) chapter_shrink_buffers(&b->chapters[i]);
+        if (b->chapters && b->cap_chapters > b->nchapters) {
+            b->chapters = xrealloc(b->chapters, (size_t)b->nchapters * sizeof(Chapter));
+            b->cap_chapters = b->nchapters;
+        }
         book_update_metrics(b);
         if (now_ms() - tsplit0 >= 20)
             log_msg("post-process: %lld ms", (long long)(now_ms() - tsplit0));
